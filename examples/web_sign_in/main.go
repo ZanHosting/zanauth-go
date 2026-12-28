@@ -1,0 +1,151 @@
+// Example: web application that signs users in with a ZanAuth organization and displays who they are.
+//
+//	ZANAUTH_ISSUER=...  ZANAUTH_CLIENT_ID=...  ZANAUTH_CLIENT_SECRET=...  go run ./examples/web_sign_in
+//
+// Register http://localhost:8080/callback as the application's redirect URI first.
+package main
+
+import (
+	"fmt"
+	"html"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	zanauth "github.com/zanhosting/zanauth-go"
+)
+
+func main() {
+	// Key used to seal session cookies. Generating a random key on startup signs everyone out
+	// on restart; in production, load a persistent 32-byte key from your secret store.
+	sessionKey := zanauth.GenerateSessionKey()
+
+	client, err := zanauth.NewClient(
+		env("ZANAUTH_ISSUER"),
+		env("ZANAUTH_CLIENT_ID"),
+		zanauth.SecretCredential(env("ZANAUTH_CLIENT_SECRET")),
+		zanauth.WithSessionKeys(sessionKey),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	const redirectURI = "http://localhost:8080/callback"
+
+	// Mark cookies Secure everywhere except plain http://localhost, where Safari drops Secure
+	// cookies and sign-in would fail with "missing pending cookie".
+	secure := !strings.HasPrefix(redirectURI, "http://localhost")
+
+	http.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintln(w, `<a href="/login">Sign in</a> <a href="/me">Who am I</a>`)
+	})
+
+	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		res, err := client.SignIn.Start(r.Context(), redirectURI, &zanauth.SignInOptions{
+			Scopes: []string{"openid", "profile", "email"},
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		sealed, err := client.Session.Seal(res.Pending)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		sealed.Write(w, http.Cookie{
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   int(res.Pending.ExpiresAt - time.Now().Unix()), // as long as the pending sign-in
+		})
+		http.Redirect(w, r, res.URL, http.StatusFound)
+	})
+
+	http.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("za_pending")
+		if err != nil {
+			http.Error(w, "missing pending cookie", http.StatusBadRequest)
+			return
+		}
+		pending, err := client.Session.OpenPending(c.Value)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// Clear the pending sign-in cookie now that the callback has been processed.
+		http.SetCookie(w, &http.Cookie{
+			Name:     "za_pending",
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   -1,
+		})
+		sess, err := client.SignIn.Finish(r.Context(), "http://"+r.Host+r.URL.RequestURI(), pending)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		sealed, err := client.Session.Seal(sess)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// Write one cookie, or two for a large session; Write also clears any leftover second cookie.
+		sealed.Write(w, http.Cookie{
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+		})
+		http.Redirect(w, r, "/me", http.StatusFound)
+	})
+
+	http.HandleFunc("/me", func(w http.ResponseWriter, r *http.Request) {
+		sess, err := client.Session.OpenCookies(zanauth.Cookies(r))
+		if err != nil {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		accountURL, err := client.Account.URL(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		// A link sends this page's address along, so ZanAuth signs the user out without asking.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `Signed in as %s. <a href="%s">Account</a> <a href="/logout">Sign out</a>`,
+			html.EscapeString(sess.Subject), html.EscapeString(accountURL))
+	})
+
+	http.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		// The return URI must be registered in ZanAuth exactly as written here, including the trailing slash.
+		sess, _ := client.Session.OpenCookies(zanauth.Cookies(r))
+		logoutURL, err := client.SignOut.URL(r.Context(), sess, "http://localhost:8080/")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		// Clear both session cookies (large sessions use two), then redirect to ZanAuth to end the session.
+		for _, name := range []string{"za_session", "za_session.1"} {
+			http.SetCookie(w, &http.Cookie{Name: name, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+		}
+		http.Redirect(w, r, logoutURL, http.StatusFound)
+	})
+
+	log.Fatal(http.ListenAndServe("localhost:8080", nil))
+}
+
+// env returns a required environment variable or exits naming the missing one.
+func env(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		log.Fatalf("set %s (see the README)", name)
+	}
+	return v
+}
