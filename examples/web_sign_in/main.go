@@ -6,10 +6,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -78,7 +80,7 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		sess, err := client.SignIn.Finish(r.Context(), "http://"+r.Host+r.URL.RequestURI(), pending)
+		sess, err := client.SignIn.Finish(withClientIP(r), "http://"+r.Host+r.URL.RequestURI(), pending)
 		// Keep the pending sign-in until Finish succeeds or ZanAuth permanently rejects the code, so
 		// reloading the page can retry after a temporary error.
 		var failed *zanauth.Error
@@ -117,6 +119,30 @@ func main() {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
+		if sess.RefreshToken != "" && time.Now().Unix() >= sess.AccessTokenExpiresAt-30 {
+			refreshed, err := client.Session.Refresh(withClientIP(r), sess)
+			if err != nil {
+				// Only invalid_grant ends the session. After anything else, such as an outage, it stays and the next request tries again.
+				var failed *zanauth.Error
+				if !errors.As(err, &failed) || failed.OAuthError != "invalid_grant" {
+					log.Printf("Refresh failed: %v", err)
+					http.Error(w, "We couldn't refresh your session right now. Reload the page to try again.", http.StatusServiceUnavailable)
+					return
+				}
+				for _, name := range []string{"za_session", "za_session.1"} {
+					http.SetCookie(w, &http.Cookie{Name: name, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+				}
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			sess = refreshed
+			sealed, err := client.Session.Seal(sess)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			sealed.Write(w, http.Cookie{Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+		}
 		accountURL, err := client.Account.URL(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -149,6 +175,18 @@ func main() {
 	})
 
 	log.Fatal(http.ListenAndServe("localhost:8080", nil))
+}
+
+// withClientIP puts the user's IP address on the request's context, as this server saw the request come from.
+// Behind a proxy or load balancer, use the address your own proxy recorded, and never a header that a visitor can set.
+func withClientIP(r *http.Request) context.Context {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.Context()
+	}
+	// A link-local IPv6 address comes with its network interface after a %, which is no part of the address.
+	ip, _, _ := strings.Cut(host, "%")
+	return zanauth.WithClientIP(r.Context(), ip)
 }
 
 // env returns a required environment variable or exits naming the missing one.

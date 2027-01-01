@@ -3,7 +3,7 @@
 This module is the official Go SDK for ZanAuth. Because ZanAuth implements standard OpenID Connect, you can connect with any OpenID Connect library and don't need to use this SDK. It is an optional, open-source shortcut that handles the parts that are easy to get wrong (such as PKCE, `state`, `nonce`, the `iss` callback check, local token verification, and sealed session cookies) so you don't have to build them yourself.
 
 - **Go 1.26 or later:** Running `go mod init` writes your toolchain's exact version (such as `go 1.26.12`) into `go.mod`, which works fine. The module uses only the Go standard library, so it adds no external dependencies and no `go.sum`. Signing with ML-DSA requires Go 1.27 or later; on Go 1.26, ML-DSA tokens and keys return `unsupported_algorithm` while every other algorithm works normally.
-- **License and version:** Licensed under the Apache License 2.0. This is version 0.202612.2.
+- **License and version:** Licensed under the Apache License 2.0. This is version 0.202701.0.
 
 ```sh
 go get github.com/zanhosting/zanauth-go
@@ -293,7 +293,7 @@ To see an API accept a machine's token, start [the protect_api example](examples
 
 The public-app example needs a second app, a public one without a secret, with `http://127.0.0.1:4000/callback` as its redirect URI. Its client ID goes in `ZANAUTH_PUBLIC_CLIENT_ID`.
 
-The machine-token example signs with a key instead of the secret when `ZANAUTH_KEY_FILE` names one: an unencrypted PKCS#8 PEM private key. This makes the key and prints the public half, which you add to the machine in ZanAuth:
+The machine-token example signs with a key instead of the secret when `ZANAUTH_KEY_FILE` names one: an unencrypted PKCS#8 PEM private key. This makes the key and prints the public half, which you add to the machine in ZanAuth (adding a secret or a key to a machine takes the Credentials manager role):
 
 ```sh
 openssl genpkey -algorithm ed25519 -out machine-key.pem && openssl pkey -in machine-key.pem -pubout
