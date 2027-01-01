@@ -6,6 +6,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -77,16 +78,20 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// Clear the pending sign-in cookie now that the callback has been processed.
-		http.SetCookie(w, &http.Cookie{
-			Name:     "za_pending",
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   secure,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   -1,
-		})
 		sess, err := client.SignIn.Finish(r.Context(), "http://"+r.Host+r.URL.RequestURI(), pending)
+		// Keep the pending sign-in until Finish succeeds or ZanAuth permanently rejects the code, so
+		// reloading the page can retry after a temporary error.
+		var failed *zanauth.Error
+		if err == nil || (errors.As(err, &failed) && failed.OAuthError == "invalid_grant") {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "za_pending",
+				Path:     "/",
+				HttpOnly: true,
+				Secure:   secure,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   -1,
+			})
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return

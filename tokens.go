@@ -60,6 +60,8 @@ type jwtHeader struct {
 	Alg string `json:"alg"`
 	Typ string `json:"typ,omitempty"`
 	Kid string `json:"kid,omitempty"`
+	// Set when the header has a crit member, whatever its value.
+	hasCrit bool
 }
 
 type parsedJWT struct {
@@ -103,6 +105,7 @@ func parseCompactJWT(token string) (*parsedJWT, error) {
 	if header["typ"] != nil && hdr.Typ == "" {
 		hdr.Typ = "not a string"
 	}
+	_, hdr.hasCrit = header["crit"]
 	if hdr.Alg == "" {
 		return nil, newError(ErrTokenMalformed, "token header is missing alg")
 	}
@@ -309,6 +312,10 @@ func (c *Client) verifyJWT(ctx context.Context, parsed *parsedJWT, expectedAud s
 	}
 	if !isSupportedAlg(alg) {
 		return nil, newError(ErrUnsupportedAlg, "unsupported signing algorithm: "+alg)
+	}
+	// RFC 7515 4.1.11: a critical extension the reader doesn't support makes the token invalid.
+	if parsed.header.hasCrit {
+		return nil, newError(ErrInvalidToken, "JWT header has critical extensions (crit), and this SDK supports none.")
 	}
 
 	// Claim checks before any JWKS refetch.

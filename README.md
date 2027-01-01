@@ -3,7 +3,7 @@
 This module is the official Go SDK for ZanAuth. Because ZanAuth implements standard OpenID Connect, you can connect with any OpenID Connect library and don't need to use this SDK. It is an optional, open-source shortcut that handles the parts that are easy to get wrong (such as PKCE, `state`, `nonce`, the `iss` callback check, local token verification, and sealed session cookies) so you don't have to build them yourself.
 
 - **Go 1.26 or later:** Running `go mod init` writes your toolchain's exact version (such as `go 1.26.12`) into `go.mod`, which works fine. The module uses only the Go standard library, so it adds no external dependencies and no `go.sum`. Signing with ML-DSA requires Go 1.27 or later; on Go 1.26, ML-DSA tokens and keys return `unsupported_algorithm` while every other algorithm works normally.
-- **License and version:** Licensed under the Apache License 2.0. This is version 0.202612.0.
+- **License and version:** Licensed under the Apache License 2.0. This is version 0.202612.1.
 
 ```sh
 go get github.com/zanhosting/zanauth-go
@@ -28,6 +28,7 @@ Open `http://localhost:8080/login` in your browser. On your first visit, choose 
 package main
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -99,16 +100,20 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// Clear the pending sign-in cookie now that the callback has been processed.
-		http.SetCookie(w, &http.Cookie{
-			Name:     "za_pending",
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   secure,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   -1,
-		})
 		sess, err := client.SignIn.Finish(r.Context(), "http://"+r.Host+r.URL.RequestURI(), pending)
+		// Keep the pending sign-in until Finish succeeds or ZanAuth permanently rejects the code, so
+		// reloading the page can retry after a temporary error.
+		var failed *zanauth.Error
+		if err == nil || (errors.As(err, &failed) && failed.OAuthError == "invalid_grant") {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "za_pending",
+				Path:     "/",
+				HttpOnly: true,
+				Secure:   secure,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   -1,
+			})
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
