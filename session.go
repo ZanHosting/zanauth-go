@@ -223,7 +223,7 @@ func (s *SessionService) SealNamed(cookieName string, value Sealable, keys ...[]
 	}
 	effective := keys
 	if len(effective) == 0 {
-		effective = s.client.sessionKeys
+		effective = s.client.heldSessionKeys()
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -269,7 +269,7 @@ func joinCookies(cookies map[string]string, name string) string {
 func (s *SessionService) OpenNamed(cookieName, value string, keys ...[]byte) (*Session, error) {
 	effective := keys
 	if len(effective) == 0 {
-		effective = s.client.sessionKeys
+		effective = s.client.heldSessionKeys()
 	}
 	if value == "" {
 		return nil, newError(ErrInvalidSession, "there is no session cookie")
@@ -300,7 +300,7 @@ func (s *SessionService) OpenPending(cookieValue string, keys ...[]byte) (*Pendi
 func (s *SessionService) OpenPendingNamed(cookieName, cookieValue string, keys ...[]byte) (*PendingSignIn, error) {
 	effective := keys
 	if len(effective) == 0 {
-		effective = s.client.sessionKeys
+		effective = s.client.heldSessionKeys()
 	}
 	pt, err := openPayload(cookieValue, cookieName, effective)
 	if err != nil {
@@ -333,6 +333,10 @@ func (s *SessionService) Refresh(ctx context.Context, sess *Session) (*Session, 
 	if sess == nil || sess.RefreshToken == "" {
 		return nil, newError(ErrInvalidSession, "session has no refresh token")
 	}
+	form := url.Values{}
+	if err := setClientIP(ctx, form); err != nil {
+		return nil, err
+	}
 	doc, err := s.client.discovery(ctx)
 	if err != nil {
 		return nil, err
@@ -341,7 +345,6 @@ func (s *SessionService) Refresh(ctx context.Context, sess *Session) (*Session, 
 		return nil, newError(ErrDiscoveryFailed, "discovery document is missing token_endpoint")
 	}
 
-	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", sess.RefreshToken)
 	if s.client.credential == nil {
@@ -360,7 +363,7 @@ func (s *SessionService) Refresh(ctx context.Context, sess *Session) (*Session, 
 	req.Header.Set("User-Agent", userAgent)
 	s.client.applyClientAuthHeader(doc, req)
 
-	resp, err := s.client.httpClient.Do(req)
+	resp, err := s.client.noRedirect().Do(req)
 	if err != nil {
 		return nil, newError(ErrNetworkError, "refresh request failed")
 	}

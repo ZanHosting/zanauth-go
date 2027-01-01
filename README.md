@@ -3,7 +3,7 @@
 This module is the official Go SDK for ZanAuth. Because ZanAuth implements standard OpenID Connect, you can connect with any OpenID Connect library and don't need to use this SDK. It is an optional, open-source shortcut that handles the parts that are easy to get wrong (such as PKCE, `state`, `nonce`, the `iss` callback check, local token verification, and sealed session cookies) so you don't have to build them yourself.
 
 - **Go 1.26 or later:** Running `go mod init` writes your toolchain's exact version (such as `go 1.26.12`) into `go.mod`, which works fine. The module uses only the Go standard library, so it adds no external dependencies and no `go.sum`. Signing with ML-DSA requires Go 1.27 or later; on Go 1.26, ML-DSA tokens and keys return `unsupported_algorithm` while every other algorithm works normally.
-- **License and version:** Licensed under the Apache License 2.0. This is version 0.202612.1.
+- **License and version:** Licensed under the Apache License 2.0. This is version 0.202612.2.
 
 ```sh
 go get github.com/zanhosting/zanauth-go
@@ -144,13 +144,18 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		// A link sends this page's address along, so ZanAuth signs the user out without asking.
+		// The button's request says which site it comes from, so ZanAuth signs the user out without asking.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `Signed in as %s. <a href="%s">Account</a> <a href="/logout">Sign out</a>`,
+		fmt.Fprintf(w, `Signed in as %s. <a href="%s">Account</a> <form method="post" action="/logout"><button>Sign out</button></form>`,
 			html.EscapeString(sess.Subject), html.EscapeString(accountURL))
 	})
 
 	http.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		// Only this app's own form signs out: another site's link is a GET, and its POST brings no SameSite=Lax cookie.
+		if _, err := r.Cookie("za_session"); r.Method != http.MethodPost || err != nil {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
 		// The return URI must be registered in ZanAuth exactly as written here, including the trailing slash.
 		sess, _ := client.Session.OpenCookies(zanauth.Cookies(r))
 		logoutURL, err := client.SignOut.URL(r.Context(), sess, "http://localhost:8080/")
@@ -180,9 +185,13 @@ func env(name string) string {
 
 ## What the SDK does
 
+### The user's IP address
+
+ZanAuth needs the user's IP address when the organization or the app has the IP address check on, or a static key is limited to address ranges: without it, such a session is refused at its refresh and such a key reads as not active. Put it on the context with `ctx = zanauth.WithClientIP(ctx, ip)`; `SignIn.Finish`, `Session.Refresh`, `Tokens.Introspect` and `Request.Authenticate` send it: pass it when you finish the sign-in and at every refresh. An app that passes it only at the refresh can still sign out a user who has both IPv4 and IPv6. Pass the address your server saw the request come from. If your app is behind a proxy or load balancer, use the address your own proxy recorded, and never a header that a visitor can set. ZanAuth uses it only when your app has a client secret.
+
 ### 1. Sign-in, sign-out, and account pages
 
-- **Start:** Call `client.SignIn.Start(ctx, redirectURI, &zanauth.SignInOptions{Scopes: []string{"openid", "profile", "email"}})`. Those three scopes are the default. The other options are `Prompt`, `LoginHint`, `UILocales`, `Resource` (the API the token is for), and `ExtraParameters` (more authorization URL parameters, such as `max_age`; naming one the SDK sets itself, such as `state` or `prompt`, returns `invalid_config`). Every sign-in automatically uses PKCE (`S256`), `state`, and `nonce`. Seal `start.Pending` with `client.Session.Seal` and read it back with `client.Session.OpenPending`.
+- **Start:** Call `client.SignIn.Start(ctx, redirectURI, &zanauth.SignInOptions{Scopes: []string{"openid", "profile", "email"}})`. Those three scopes are the default. The other options are `Prompt`, `LoginHint`, `InviteKey` (the `za_invite_key` of an invite link), `UILocales`, `Resource` (the API the token is for), and `ExtraParameters` (more authorization URL parameters, such as `max_age`; naming one the SDK sets itself, such as `state` or `prompt`, returns `invalid_config`). Every sign-in automatically uses PKCE (`S256`), `state`, and `nonce`. Seal `start.Pending` with `client.Session.Seal` and read it back with `client.Session.OpenPending`.
 - **Finish:** Call `client.SignIn.Finish(ctx, callbackURL, pending)` to verify the RFC 9207 `iss` parameter, compare `state` in constant time, exchange the authorization code with `code_verifier`, and verify the ID token's `nonce`.
 - **Store:** Call `sealed, err := client.Session.Seal(sess)` and write the cookies with `sealed.Write(w, attributes)`. Read them back with `client.Session.OpenCookies(zanauth.Cookies(r))`, or use `Open(value)` if you already have a joined cookie string. The session holds `AccessToken`, `AccessTokenExpiresAt`, `RefreshToken`, `Subject`, `Issuer`, and `ExpiresAt` (times are Unix seconds). The ID token's claims are available in `sess.Claims` after `Finish` (and after a `Refresh` that returns a new ID token), and aren't stored in the cookie.
 - **Refresh:** Call `client.Session.Refresh(ctx, sess)` to rotate tokens.
@@ -191,13 +200,14 @@ func env(name string) string {
 
 #### ZanAuth-initiated sign-in
 
-If your app registers an `initiate_login_uri`, ZanAuth can initiate sign-in by redirecting the user to that URL with `iss` and `login_hint` query parameters:
+If your app registers an `initiate_login_uri`, ZanAuth can initiate sign-in by redirecting the user to that URL with `iss` and `login_hint` query parameters. An invite link also leads there and carries `za_invite_key`. Pass it on, or the invited user can't sign up.
 
 ```go
 clients := map[string]*zanauth.Client{firstIssuer: first, secondIssuer: second}
 q := r.URL.Query()
 res, err := zanauth.StartFromInitiateLogin(r.Context(), q.Get("iss"), q.Get("login_hint"),
-	func(issuer string) *zanauth.Client { return clients[issuer] }, redirectURI, nil)
+	func(issuer string) *zanauth.Client { return clients[issuer] }, redirectURI,
+	&zanauth.SignInOptions{InviteKey: q.Get("za_invite_key")})
 // Seal res.Pending and redirect to res.URL, just like after client.SignIn.Start.
 ```
 
@@ -221,6 +231,8 @@ if !res.SignedIn {
 // res.Claims.Subject is verified locally using cached discovery + JWKS.
 // res.Token is the access token, and res.Claims.HasScope("items:read") checks a scope.
 ```
+
+The client keeps ZanAuth's discovery document and keys for up to 10 minutes; while they can't be read again it goes on using its copy until 24 hours after the last good read, and then refuses tokens until it can read them.
 
 For static API keys (non-JWT Bearer credentials), `Request.Authenticate` calls `client.Tokens.Introspect(ctx, staticKey)` automatically. The answer has `Active`, `Subject`, `ClientID`, `Scope`, `ExpiresAt`, and `Raw` (every field ZanAuth sent). JWT access tokens are always verified locally.
 
@@ -291,7 +303,7 @@ openssl genpkey -algorithm ed25519 -out machine-key.pem && openssl pkey -in mach
 
 The `client.API` namespace exposes ZanAuth's customer-area management API and is generated from ZanAuth's OpenAPI document. Each method mirrors its HTTP route: fixed path segments become field names, and path IDs become function arguments. For searchable collections, `List` iterates through all pages automatically, `ListPage` fetches a single page, and `overview` returns the summary data shown alongside the list. Create methods return the new resource's `id` and `location`.
 
-Requests go to `https://zanauth.com` by default, and you can override that URL with `WithAPIURL`. Unless you pass a key, the client authenticates with its own machine token, which works only when the client's issuer is ZanAuth's own organization. For any other client, pass `WithAPIToken` using **a static key from your own ZanAuth account**, not an app's client secret.
+Requests go to `https://zanauth.com` by default, and you can override that URL with `WithAPIURL` (https; plain http only for localhost). Unless you pass a key, the client authenticates with its own machine token, which works only when the client's issuer is ZanAuth's own organization. For any other client, pass `WithAPIToken` using **a static key from your own ZanAuth account**, not an app's client secret.
 
 ```go
 client, _ := zanauth.NewClient("https://auth.zanauth.com", "manage", nil,

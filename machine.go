@@ -102,7 +102,7 @@ func (m *MachineService) Token(ctx context.Context, scopes []string, resource st
 	req.Header.Set("User-Agent", userAgent)
 	m.client.applyClientAuthHeader(doc, req)
 
-	resp, err := m.client.httpClient.Do(req)
+	resp, err := m.client.noRedirect().Do(req)
 	if err != nil {
 		return nil, newError(ErrNetworkError, "client_credentials request failed")
 	}

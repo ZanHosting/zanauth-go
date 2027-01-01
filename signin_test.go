@@ -293,6 +293,14 @@ func TestSignInScopesAndExtraParameters(t *testing.T) {
 	if got := query(nil).Get("scope"); got != "openid profile email" {
 		t.Fatalf("default scopes: %q", got)
 	}
+	// An invite key is sent, counts over one among the extra parameters, and an empty one is left out.
+	invited := query(&SignInOptions{InviteKey: "k1", ExtraParameters: map[string]string{"za_invite_key": "k0"}})
+	if got := invited.Get("za_invite_key"); got != "k1" {
+		t.Fatalf("za_invite_key: %q", got)
+	}
+	if query(&SignInOptions{}).Has("za_invite_key") {
+		t.Fatal("an empty invite key is sent")
+	}
 	if got := query(&SignInOptions{ExtraParameters: map[string]string{"max_age": "60"}}).Get("max_age"); got != "60" {
 		t.Fatalf("max_age: %q", got)
 	}

@@ -398,6 +398,10 @@ func (s *TokensService) Introspect(ctx context.Context, staticKey string) (*Intr
 	if staticKey == "" {
 		return nil, newError(ErrTokenMalformed, "static key is empty")
 	}
+	form := url.Values{}
+	if err := setClientIP(ctx, form); err != nil {
+		return nil, err
+	}
 	doc, err := s.client.discovery(ctx)
 	if err != nil {
 		return nil, err
@@ -406,7 +410,6 @@ func (s *TokensService) Introspect(ctx context.Context, staticKey string) (*Intr
 		return nil, newError(ErrDiscoveryFailed, "discovery document is missing introspection_endpoint")
 	}
 
-	form := url.Values{}
 	form.Set("token", staticKey)
 	if err := s.client.applyClientAuth(doc, form, nil); err != nil {
 		return nil, err
@@ -421,7 +424,7 @@ func (s *TokensService) Introspect(ctx context.Context, staticKey string) (*Intr
 	req.Header.Set("User-Agent", userAgent)
 	s.client.applyClientAuthHeader(doc, req)
 
-	resp, err := s.client.httpClient.Do(req)
+	resp, err := s.client.noRedirect().Do(req)
 	if err != nil {
 		return nil, newError(ErrNetworkError, "introspection request failed")
 	}

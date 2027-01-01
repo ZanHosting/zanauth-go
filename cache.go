@@ -10,6 +10,8 @@ const (
 	// cacheMaxAge limits how long discovery metadata and JWKS keys are cached, so keys
 	// removed from ZanAuth's JWKS stop being accepted promptly.
 	cacheMaxAge = 10 * time.Minute
+	// cacheEnd is how long after its last good read a copy is used while it can't be read again.
+	cacheEnd = 24 * time.Hour
 	// refetchCooldown rate-limits early refetches for an unknown kid and retries after a failed fetch.
 	refetchCooldown = time.Minute
 	// fetchTimeout bounds a shared fetch that may outlive the caller that started it.
@@ -30,14 +32,15 @@ type cached[T any] struct {
 
 // get returns the cached value, refetching when it is older than cacheMaxAge or
 // when wanted reports that it is missing something the caller needs. On a failed
-// refetch, a cached value continues to be served; if the cache is empty, callers
-// receive that error until refetchCooldown elapses.
+// refetch, a cached value continues to be served until cacheEnd after its last good
+// read; with no value to serve, callers receive that error until refetchCooldown elapses.
 func (c *cached[T]) get(ctx context.Context, now func() time.Time, wanted func(T) bool, fetch func(context.Context) (T, error)) (T, error) {
 	var zero T
 	c.mu.Lock()
 	for {
 		t := now()
-		satisfied := c.has && (wanted == nil || wanted(c.value))
+		usable := c.has && t.Sub(c.fetched) < cacheEnd
+		satisfied := usable && (wanted == nil || wanted(c.value))
 		if satisfied && t.Sub(c.fetched) < cacheMaxAge {
 			break
 		}
@@ -55,7 +58,7 @@ func (c *cached[T]) get(ctx context.Context, now func() time.Time, wanted func(T
 			continue
 		}
 		if !c.tried.IsZero() && t.Sub(c.tried) < refetchCooldown {
-			if !c.has {
+			if !usable {
 				err := c.lastErr
 				c.mu.Unlock()
 				return zero, err

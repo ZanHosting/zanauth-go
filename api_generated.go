@@ -1534,6 +1534,11 @@ func newGalaxiesSolarSystemsTeamAPI(c *Client) *GalaxiesSolarSystemsTeamAPI {
 	}
 }
 
+// DeleteRoleInvite calls DELETE /galaxies/{galaxyId}/solar_systems/{solarSystemId}/team/role_invites/{roleInviteId}.
+func (a *GalaxiesSolarSystemsTeamAPI) DeleteRoleInvite(ctx context.Context, galaxyID string, solarSystemID string, roleInviteID string, opts ...CallOption) (json.RawMessage, error) {
+	return a.client.apiCall(ctx, a.client.apiRoute(), "DELETE", "/galaxies/"+segment(galaxyID)+"/solar_systems/"+segment(solarSystemID)+"/team/role_invites/"+segment(roleInviteID), nil, opts)
+}
+
 // Get calls GET /galaxies/{galaxyId}/solar_systems/{solarSystemId}/team/{beingId}.
 func (a *GalaxiesSolarSystemsTeamAPI) Get(ctx context.Context, galaxyID string, solarSystemID string, beingID string, opts ...CallOption) (json.RawMessage, error) {
 	return a.client.apiCall(ctx, a.client.apiRoute(), "GET", "/galaxies/"+segment(galaxyID)+"/solar_systems/"+segment(solarSystemID)+"/team/"+segment(beingID), nil, opts)
@@ -1768,6 +1773,11 @@ func newGalaxiesTeamAPI(c *Client) *GalaxiesTeamAPI {
 	return &GalaxiesTeamAPI{
 		client: c,
 	}
+}
+
+// DeleteRoleInvite calls DELETE /galaxies/{galaxyId}/team/role_invites/{roleInviteId}.
+func (a *GalaxiesTeamAPI) DeleteRoleInvite(ctx context.Context, galaxyID string, roleInviteID string, opts ...CallOption) (json.RawMessage, error) {
+	return a.client.apiCall(ctx, a.client.apiRoute(), "DELETE", "/galaxies/"+segment(galaxyID)+"/team/role_invites/"+segment(roleInviteID), nil, opts)
 }
 
 // Get calls GET /galaxies/{galaxyId}/team/{beingId}.

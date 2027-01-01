@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -41,6 +42,10 @@ type RequestService struct {
 func (s *RequestService) Authenticate(ctx context.Context, r *http.Request, audience string) AuthResult {
 	if r == nil {
 		return signedOut(newError(ErrInvalidToken, "request is nil"))
+	}
+	// A wrong client IP is refused whatever the request carries.
+	if err := setClientIP(ctx, url.Values{}); err != nil {
+		return signedOut(asZanAuthError(err, ErrInvalidConfig))
 	}
 
 	// 1. Authorization: Bearer <token>
@@ -93,7 +98,7 @@ func (s *RequestService) Authenticate(ctx context.Context, r *http.Request, audi
 	}
 
 	// 2. Sealed session cookie (when session keys are configured)
-	if len(s.client.sessionKeys) > 0 && s.client.sessionCookieName != "" {
+	if len(s.client.heldSessionKeys()) > 0 && s.client.sessionCookieName != "" {
 		cookies := Cookies(r)
 		if cookies[s.client.sessionCookieName] != "" {
 			sess, err := s.client.Session.OpenCookies(cookies)

@@ -24,11 +24,11 @@ const (
 )
 
 // WithAPIURL sets the base URL for client.API calls. The default is "https://zanauth.com".
+// Plain http is taken only for localhost, 127.0.0.1 and ::1.
 func WithAPIURL(apiURL string) Option {
 	return func(c *Client) error {
-		u, err := url.Parse(apiURL)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return newError(ErrInvalidConfig, "api URL must be an http or https URL")
+		if err := requireReturnURL(apiURL); err != nil {
+			return newError(ErrInvalidConfig, "api URL must use https, except on localhost")
 		}
 		c.apiURL = strings.TrimRight(apiURL, "/")
 		return nil
@@ -211,8 +211,7 @@ func (c *Client) apiSend(ctx context.Context, to apiRoute, method, route string,
 	}
 
 	// Handle redirects manually so the bearer token is never forwarded to another host.
-	httpClient := *c.httpClient
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient := c.noRedirect()
 
 	for followed := false; ; followed = true {
 		req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(data))

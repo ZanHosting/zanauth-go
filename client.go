@@ -40,19 +40,21 @@ type Credential interface {
 	isZanAuthCredential()
 }
 
+// Secrets are held in functions here and in Client: fmt shows a function as an address under every verb, and
+// would follow a pointer under a verb that doesn't fit it.
 type secretCredential struct {
-	secret string
+	secret func() string
 }
 
 func (secretCredential) isZanAuthCredential() {}
 
 // SecretCredential authenticates using a client_secret.
 func SecretCredential(secret string) Credential {
-	return secretCredential{secret: secret}
+	return secretCredential{secret: func() string { return secret }}
 }
 
 type privateKeyCredential struct {
-	key any
+	key func() any
 	alg string
 	kid string
 }
@@ -63,7 +65,7 @@ func (privateKeyCredential) isZanAuthCredential() {}
 // key must be one of ed25519.PrivateKey, *ecdsa.PrivateKey (P-256 or P-384),
 // *rsa.PrivateKey, or *mldsa.PrivateKey. If alg is empty it is inferred from key.
 func PrivateKeyCredential(key any, alg, kid string) Credential {
-	return privateKeyCredential{key: key, alg: alg, kid: kid}
+	return privateKeyCredential{key: func() any { return key }, alg: alg, kid: kid}
 }
 
 // Option configures a Client.
@@ -102,7 +104,7 @@ func WithSessionKeys(keys ...[]byte) Option {
 		for i, k := range keys {
 			copied[i] = slices.Clone(k)
 		}
-		c.sessionKeys = copied
+		c.sessionKeys = func() [][]byte { return copied }
 		return nil
 	}
 }
@@ -127,7 +129,7 @@ type Client struct {
 	credential        Credential
 	httpClient        *http.Client
 	now               func() time.Time
-	sessionKeys       [][]byte
+	sessionKeys       func() [][]byte
 	sessionCookieName string
 	pendingCookieName string
 	apiURL            string
@@ -194,6 +196,21 @@ func NewClient(issuer, clientID string, credential Credential, opts ...Option) (
 	return c, nil
 }
 
+// noRedirect is the client for calls that carry a secret or a token: a redirect is the answer, not followed.
+func (c *Client) noRedirect() *http.Client {
+	hc := *c.httpClient
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &hc
+}
+
+// heldSessionKeys are the keys WithSessionKeys configured, or none.
+func (c *Client) heldSessionKeys() [][]byte {
+	if c.sessionKeys == nil {
+		return nil
+	}
+	return c.sessionKeys()
+}
+
 // Issuer returns the normalized issuer URL configured on this Client.
 func (c *Client) Issuer() string { return c.issuer }
 
@@ -222,19 +239,19 @@ func (c *Client) applyClientAuth(doc *discoveryDocument, form url.Values, _ http
 	}
 	switch cred := c.credential.(type) {
 	case secretCredential:
-		if cred.secret == "" {
+		if cred.secret() == "" {
 			return newError(ErrMissingCredential, "client secret is empty")
 		}
 		if !c.useBasicAuth(doc) {
 			form.Set("client_id", c.clientID)
-			form.Set("client_secret", cred.secret)
+			form.Set("client_secret", cred.secret())
 		}
 		return nil
 	case privateKeyCredential:
 		alg := cred.alg
 		if alg == "" {
 			var err error
-			alg, err = inferAlg(cred.key)
+			alg, err = inferAlg(cred.key())
 			if err != nil {
 				return err
 			}
@@ -253,7 +270,7 @@ func (c *Client) applyClientAuth(doc *discoveryDocument, form url.Values, _ http
 		if doc != nil {
 			aud = doc.TokenEndpoint
 		}
-		assertion, err := signJWT(alg, cred.kid, cred.key, nil, map[string]any{
+		assertion, err := signJWT(alg, cred.kid, cred.key(), nil, map[string]any{
 			"iss": c.clientID,
 			"sub": c.clientID,
 			"aud": aud,
@@ -275,7 +292,7 @@ func (c *Client) applyClientAuth(doc *discoveryDocument, form url.Values, _ http
 
 func (c *Client) applyClientAuthHeader(doc *discoveryDocument, req *http.Request) {
 	if cred, ok := c.credential.(secretCredential); ok && c.useBasicAuth(doc) {
-		req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(cred.secret))
+		req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(cred.secret()))
 	}
 }
 

@@ -122,13 +122,18 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		// A link sends this page's address along, so ZanAuth signs the user out without asking.
+		// The button's request says which site it comes from, so ZanAuth signs the user out without asking.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `Signed in as %s. <a href="%s">Account</a> <a href="/logout">Sign out</a>`,
+		fmt.Fprintf(w, `Signed in as %s. <a href="%s">Account</a> <form method="post" action="/logout"><button>Sign out</button></form>`,
 			html.EscapeString(sess.Subject), html.EscapeString(accountURL))
 	})
 
 	http.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		// Only this app's own form signs out: another site's link is a GET, and its POST brings no SameSite=Lax cookie.
+		if _, err := r.Cookie("za_session"); r.Method != http.MethodPost || err != nil {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
 		// The return URI must be registered in ZanAuth exactly as written here, including the trailing slash.
 		sess, _ := client.Session.OpenCookies(zanauth.Cookies(r))
 		logoutURL, err := client.SignOut.URL(r.Context(), sess, "http://localhost:8080/")

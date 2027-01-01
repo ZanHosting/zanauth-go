@@ -21,6 +21,8 @@ type SignInOptions struct {
 	Scopes    []string
 	Prompt    string
 	LoginHint string
+	// InviteKey is the za_invite_key of an invite link, so that an invited user can sign up.
+	InviteKey string
 	UILocales string
 	Resource  string
 	// ExtraParameters are added to the authorization URL. Naming a parameter that the
@@ -124,6 +126,10 @@ func (s *SignInService) Start(ctx context.Context, redirectURI string, opts *Sig
 		if opts.Prompt != "" {
 			q.Set("prompt", opts.Prompt)
 		}
+		// After ExtraParameters: an app may still send it there, and the option counts over it.
+		if opts.InviteKey != "" {
+			q.Set("za_invite_key", opts.InviteKey)
+		}
 		if opts.LoginHint != "" {
 			q.Set("login_hint", opts.LoginHint)
 		}
@@ -161,6 +167,10 @@ func (s *SignInService) Start(ctx context.Context, redirectURI string, opts *Sig
 // Finish validates the callback URL (including RFC 9207 iss and state), exchanges
 // the authorization code with the PKCE verifier, and verifies the returned ID token.
 func (s *SignInService) Finish(ctx context.Context, callbackURL string, pending *PendingSignIn) (*Session, error) {
+	form := url.Values{}
+	if err := setClientIP(ctx, form); err != nil {
+		return nil, err
+	}
 	if pending == nil {
 		return nil, newError(ErrInvalidCallback, "pending state is required")
 	}
@@ -208,7 +218,6 @@ func (s *SignInService) Finish(ctx context.Context, callbackURL string, pending 
 		return nil, newError(ErrDiscoveryFailed, "discovery document is missing token_endpoint")
 	}
 
-	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", pending.RedirectURI)
@@ -233,7 +242,7 @@ func (s *SignInService) Finish(ctx context.Context, callbackURL string, pending 
 		s.client.applyClientAuthHeader(doc, req)
 	}
 
-	resp, err := s.client.httpClient.Do(req)
+	resp, err := s.client.noRedirect().Do(req)
 	if err != nil {
 		return nil, newError(ErrNetworkError, "token exchange request failed")
 	}
@@ -349,8 +358,7 @@ func (s *AccountService) Userinfo(ctx context.Context, accessToken string) (map[
 	req.Header.Set("User-Agent", userAgent)
 
 	// Do not follow redirects so the bearer token is never forwarded to another host.
-	httpClient := *s.client.httpClient
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient := s.client.noRedirect()
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, newError(ErrNetworkError, "userinfo request failed")

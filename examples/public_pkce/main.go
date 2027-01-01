@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -55,15 +56,24 @@ func main() {
 	fmt.Println("Open this address in your browser:")
 	fmt.Println(start.URL)
 
-	select {
-	case callbackURL := <-callbacks:
-		sess, err := client.SignIn.Finish(ctx, callbackURL, start.Pending)
-		if err != nil {
-			log.Fatal(err)
+	deadline := time.After(5 * time.Minute)
+	for {
+		select {
+		case callbackURL := <-callbacks:
+			sess, err := client.SignIn.Finish(ctx, callbackURL, start.Pending)
+			// A wrong iss or state is not the answer to this sign-in: keep waiting for the one that is.
+			var refused *zanauth.Error
+			if errors.As(err, &refused) && (refused.Code == zanauth.ErrInvalidIssuer || refused.Code == zanauth.ErrInvalidState) {
+				continue
+			}
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Printf("Signed in as %s\n", sess.Claims.Subject)
+			return
+		case <-deadline:
+			log.Fatal("no sign-in within five minutes")
 		}
-		fmt.Printf("Signed in as %s\n", sess.Claims.Subject)
-	case <-time.After(5 * time.Minute):
-		log.Fatal("no sign-in within five minutes")
 	}
 }
 

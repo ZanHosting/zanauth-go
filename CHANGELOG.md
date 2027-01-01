@@ -2,6 +2,18 @@
 
 All notable changes to this SDK are listed here, newest first. Versions follow [Calendar Versioning](https://calver.org): year, month, and a number that counts up within the month. Go's form puts the year and month second, as in `v0.202612.0`.
 
+## 0.202612.2
+
+- The sign-in options take `InviteKey`, the `za_invite_key` of an invite link, so that an invited user can sign up.
+- The customer area takes back a role invite to a team: `Team.DeleteRoleInvite`, for a galaxy and for a solar system.
+- The token, refresh and introspection calls follow no redirect.
+- Printing the client or a credential leaves out the client secret, the private key and the session keys.
+- `WithAPIURL` takes plain http only for localhost: an app that reaches another machine over plain http stops working until the address is https.
+- An app that hasn't been able to read ZanAuth's keys for 24 hours refuses tokens until it can.
+- `WithClientIP` gives `SignIn.Finish`, `Session.Refresh`, `Tokens.Introspect` and `Request.Authenticate` the user's IP address, which ZanAuth needs when the IP address check is on or a static key is limited to address ranges.
+- The command-line sign-in example passes over a callback that isn't its own and goes on waiting.
+- The web sign-in example signs out only on a POST from its own page.
+
 ## 0.202612.1
 
 - A token whose header has `crit` is refused, as RFC 7515 requires.
